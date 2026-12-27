@@ -1,125 +1,97 @@
-## Makefile для AI Finance проекта (Poetry + Docker v2)
+# Variables
+PROJECT_ROOT := $(abspath .)
+BACKEND_DIR := backend
+FRONTEND_DIR := frontend
 
-.PHONY: help install dev test lint format format-check check clean run cli shell build info update add add-dev init-pre-commit pre-commit-all \
-	docker-build docker-up docker-down docker-logs docker-dev docker-dev-down docker-dev-logs docker-backup docker-clean docker-start docker-start-dev docker-stop
+DOCKER_COMPOSE := docker compose
 
-.DEFAULT_GOAL := help
+# Default target
+.PHONY: help
+help:
+	@echo "Available targets:"
+	@echo "  docker-up           - Start all services (db, backend, frontend)"
+	@echo "  docker-up-dev       - Start db only"
+	@echo "  docker-build        - Build images for backend and frontend"
+	@echo "  docker-rebuild      - Rebuild images without cache"
+	@echo "  docker-down         - Stop all services and remove containers"
+	@echo "  docker-logs         - Tail logs for all services"
+	@echo "  docker-ps           - Show running containers"
+	@echo "  db-up               - Start PostgreSQL via Docker"
+	@echo "  db-down             - Stop PostgreSQL container"
+	@echo "  migrate             - Run Alembic migrations locally via Poetry"
+	@echo "  backend-install     - Install backend deps via Poetry"
+	@echo "  backend-start       - Start backend locally (Uvicorn reload)"
+	@echo "  frontend-install    - Install frontend deps via npm"
+	@echo "  frontend-start      - Start frontend locally (Vite dev server)"
+	@echo "  dev                 - Start backend and frontend locally"
+	@echo "  clean               - Remove __pycache__ and node_modules"
 
-# Параметры
-POETRY ?= poetry
-DC ?= docker compose
-DEV_COMPOSE = -f docker-compose.dev.yml
-PY ?= python
-PKG ?=
-PY_SRC = src tests
-export PYTHONPATH ?= src
+# -----------------------------
+# Docker targets
+# -----------------------------
+.PHONY: docker-up docker-up-dev docker-build docker-rebuild docker-down docker-logs docker-ps
+docker-up:
+	$(DOCKER_COMPOSE) up -d --build
 
-# Авто-справка. Добавляйте описания после '##'
-help: ## Показать эту справку
-	@echo "Доступные команды:"
-	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z0-9_.-]+:.*##/ {printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST) | sort
+docker-up-dev:
+	$(DOCKER_COMPOSE) up -d db
 
-# Зависимости и окружение
-install: ## Установить зависимости
-	$(POETRY) install
+docker-build:
+	$(DOCKER_COMPOSE) build
 
-dev: ## Установить зависимости с группой dev
-	$(POETRY) install --with dev
+docker-rebuild:
+	$(DOCKER_COMPOSE) build --no-cache
 
-update: ## Обновить зависимости (poetry update)
-	$(POETRY) update
+docker-down:
+	$(DOCKER_COMPOSE) down
 
-add: ## Добавить зависимость: make add PKG=package[extras]
-	@if [ -z "$(PKG)" ]; then echo "Usage: make add PKG=<package>"; exit 1; fi
-	$(POETRY) add $(PKG)
+docker-logs:
+	$(DOCKER_COMPOSE) logs -f
 
-add-dev: ## Добавить dev-зависимость: make add-dev PKG=package[extras]
-	@if [ -z "$(PKG)" ]; then echo "Usage: make add-dev PKG=<package>"; exit 1; fi
-	$(POETRY) add --group dev $(PKG)
+docker-ps:
+	$(DOCKER_COMPOSE) ps
 
-init-pre-commit: ## Установить pre-commit хуки
-	$(POETRY) run pre-commit install
+# -----------------------------
+# Local development targets
+# -----------------------------
+.PHONY: db-up db-down migrate backend-install backend-start frontend-install frontend-start dev
 
-pre-commit-all: ## Запустить pre-commit на всех файлах
-	$(POETRY) run pre-commit run --all-files
+db-up:
+	$(DOCKER_COMPOSE) up -d db
 
-# Качество кода и тесты
-test: ## Запустить тесты с покрытием (см. pyproject.toml)
-	$(POETRY) run pytest
+db-down:
+	$(DOCKER_COMPOSE) rm -sf db
 
-lint: ## Запустить линтеры (flake8 + mypy)
-	$(POETRY) run flake8 src/ tests/
-	$(POETRY) run mypy src/
+# Ensure Poetry uses Python 3.12 if available; ignore errors if not needed
+backend-install:
+	cd $(BACKEND_DIR) && poetry env use python3.12 || true
+	cd $(BACKEND_DIR) && poetry install
 
-format: ## Отформатировать код (black + isort)
-	$(POETRY) run black $(PY_SRC)
-	$(POETRY) run isort $(PY_SRC)
+migrate:
+	cd $(BACKEND_DIR) && DATABASE_URL=postgresql+psycopg2://user:password@localhost:5432/finance \
+		poetry run alembic upgrade head
 
-format-check: ## Проверить форматирование без изменений
-	$(POETRY) run black --check $(PY_SRC)
-	$(POETRY) run isort -c $(PY_SRC)
+backend-start:
+	cd $(BACKEND_DIR) && poetry run uvicorn app.main:app --reload
 
-check: ## Полная проверка: формат, линтеры и тесты
-	$(MAKE) format-check
-	$(MAKE) lint
-	$(MAKE) test
+frontend-install:
+	cd $(FRONTEND_DIR) && npm install
 
-clean: ## Очистить временные и кеш-файлы
-	find . -type f -name "*.pyc" -delete
-	find . -type d -name "__pycache__" -delete
-	find . -type d -name "*.egg-info" -exec rm -rf {} +
-	rm -rf build/ dist/ .coverage htmlcov/ .pytest_cache/ .mypy_cache/
+frontend-start:
+	cd $(FRONTEND_DIR) && npm run dev
 
-# Запуск приложения
-run: ## Запустить приложение (CLI main)
-	$(POETRY) run $(PY) main.py
+# Run backend and frontend concurrently for local dev
+dev: backend-install frontend-install db-up
+	# Start backend and frontend in background subshells
+	( cd $(BACKEND_DIR) && poetry run uvicorn app.main:app --reload ) & \
+	( cd $(FRONTEND_DIR) && npm run dev )
 
-cli: ## Запустить CLI: ai-finance
-	$(POETRY) run ai-finance
+# -----------------------------
+# Housekeeping
+# -----------------------------
+.PHONY: clean
+clean:
+	find . -type d -name "__pycache__" -prune -exec rm -rf {} +
+	cd $(FRONTEND_DIR) && rm -rf node_modules 2>/dev/null || true
 
-shell: ## Активировать Poetry shell
-	$(POETRY) shell
 
-build: ## Собрать пакет (poetry build)
-	$(POETRY) build
-
-info: ## Информация о проекте и окружении
-	$(POETRY) show
-	$(POETRY) env info
-
-# Docker (используется Docker Compose v2: `docker compose`)
-docker-build: ## Собрать образы (docker compose build)
-	$(DC) build
-
-docker-up: ## Запустить основную среду (в фоне)
-	$(DC) up -d
-
-docker-down: ## Остановить и удалить контейнеры
-	$(DC) down
-
-docker-logs: ## Логи основной среды
-	$(DC) logs -f
-
-docker-dev: ## Запустить dev-среду (из docker-compose.dev.yml)
-	$(DC) $(DEV_COMPOSE) up --build -d
-
-docker-dev-down: ## Остановить dev-среду
-	$(DC) $(DEV_COMPOSE) down
-
-docker-dev-logs: ## Логи dev-среды
-	$(DC) $(DEV_COMPOSE) logs -f
-
-docker-backup: ## Выполнить backup через скрипт
-	./docker/scripts/backup.sh
-
-docker-clean: ## Очистить docker-артефакты через скрипт
-	./docker/scripts/clean.sh
-
-docker-start: ## Полный запуск через Docker (скрипт)
-	./docker/scripts/start.sh
-
-docker-start-dev: ## Полный запуск dev-среды через Docker (скрипт)
-	./docker/scripts/start-dev.sh
-
-docker-stop: ## Остановить все контейнеры (скрипт)
-	./docker/scripts/stop.sh
